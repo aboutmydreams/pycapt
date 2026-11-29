@@ -138,3 +138,31 @@ class TestHumanStudy(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAttackerExtensions(unittest.TestCase):
+    def test_otsu_separates_bimodal(self):
+        from pycapt.eval.attackers import otsu_threshold
+
+        rng = np.random.default_rng(0)
+        x = np.concatenate([rng.normal(0, 0.1, 500), rng.normal(1, 0.1, 500)])
+        self.assertTrue(0.3 < otsu_threshold(x) < 0.7)
+
+    def test_segmentation_modes_and_windows(self):
+        from pycapt.eval import motion_segmentation, windowed_segmentation
+        from pycapt.eval.attackers import _ink
+
+        ch = MotionCaptcha(MotionParams(n_frames=12, direction_drift=6), seed=1).generate_text(3)
+        ink = _ink(ch)
+        for mode in ("pair", "max", "single"):
+            d = motion_segmentation(ink, mode=mode)[0]
+            self.assertEqual(d.shape, ch.mask.shape)
+        w = windowed_segmentation(ink, 4)
+        self.assertEqual(w.shape, ch.mask.shape)
+        self.assertTrue(np.isfinite(w).all())
+
+    def test_noise_texture_and_drift_generate(self):
+        p = MotionParams(texture="noise", n_frames=6, figure_angle=0.0, min_angle_gap=180)
+        ch = MotionCaptcha(p, seed=2).generate_text(4)
+        ink = ch.frames_array() < 128
+        self.assertLess(abs(ink[:, ch.mask].mean() - ink[:, ~ch.mask].mean()), 0.03)

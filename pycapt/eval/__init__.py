@@ -11,6 +11,7 @@ from .attackers import (  # noqa: F401
     VLMAttacker,
     ddddocr_attacker,
     motion_segmentation,
+    windowed_segmentation,
 )
 from .harness import (  # noqa: F401
     char_accuracy,

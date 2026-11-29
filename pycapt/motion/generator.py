@@ -54,6 +54,14 @@ class MotionParams:
     thicken: int = 2  # glyph stroke dilation radius (px)
     foreground: int = 0  # dot luminance
     background: int = 255  # canvas luminance
+    # --- design-space extensions (used by the research experiments) ---
+    texture: str = "dots"  # "dots": random-dot kinematogram; "noise": dense binary noise
+    noise_density: float = 0.5  # texture="noise": fraction of dark pixels
+    speckle: int = 1  # texture="noise": noise grain size in pixels
+    shared_noise: bool = True  # texture="noise": figure and background share one pattern
+    bg_lifetime: int = 0  # background dot lifetime; 0 = same as ``lifetime``
+    direction_drift: float = 0.0  # deg/frame; rotates both motion directions over time
+    figure_angle: float = -1.0  # fixed figure direction in degrees; <0 = random
 
     def replace(self, **kw):
         d = asdict(self)
@@ -155,44 +163,85 @@ class MotionCaptcha:
         p = params or self.params
         rng = self.rng
         H, W = mask.shape
-        s = max(1, int(p.dot_size))
-        n_dots = max(1, int(p.density * W * H / (s * s)))
         T = int(p.n_frames)
-        L = max(1, int(p.lifetime))
 
-        fig_angle = rng.uniform(0, 360)
+        fig_angle = p.figure_angle if p.figure_angle >= 0 else rng.uniform(0, 360)
         gap = rng.uniform(p.min_angle_gap, 360 - p.min_angle_gap) if p.min_angle_gap < 180 else 180
         bg_angle = fig_angle + gap
-        v_fig = _unit(fig_angle) * p.figure_speed
-        v_bg = _unit(bg_angle) * p.background_speed
+        # per-frame velocities (direction may drift over time); D[t] = displacement at frame t
+        drift = p.direction_drift * np.arange(T)
+        v_fig_t = np.stack([_unit(fig_angle + d) for d in drift]) * p.figure_speed
+        v_bg_t = np.stack([_unit(bg_angle + d) for d in drift]) * p.background_speed
+        D_fig = np.vstack([np.zeros(2), np.cumsum(v_fig_t, 0)[:-1]])
+        D_bg = np.vstack([np.zeros(2), np.cumsum(v_bg_t, 0)[:-1]])
 
-        def layer_positions(velocity, coherence):
+        if p.texture == "noise":
+            frames = self._render_noise(mask, p, D_fig, D_bg)
+        else:
+            frames = self._render_dots(mask, p, D_fig, D_bg)
+        info = {"v_fig": v_fig_t[0].tolist(), "v_bg": v_bg_t[0].tolist()}
+        if meta:
+            info.update(meta)
+        return frames, info
+
+    def _render_noise(self, mask, p, D_fig, D_bg):
+        """SpookyBench-style: a binary noise field translated rigidly inside and
+        outside the mask (no refresh). Optionally the two regions share one field."""
+        H, W = mask.shape
+        s = max(1, int(p.speckle))
+        hs, ws = -(-H // s), -(-W // s)
+
+        def field():
+            g = self.rng.random((hs, ws)) < p.noise_density
+            return np.repeat(np.repeat(g, s, 0), s, 1)[:H, :W]
+
+        nf = field()
+        nb = nf if p.shared_noise else field()
+        frames = []
+        for t in range(len(D_fig)):
+            fx, fy = np.round(D_fig[t]).astype(int)
+            bx, by = np.round(D_bg[t]).astype(int)
+            fg = np.roll(nf, (fy, fx), axis=(0, 1))
+            bg = np.roll(nb, (by, bx), axis=(0, 1))
+            dark = np.where(mask, fg, bg)
+            canvas = np.where(dark, p.foreground, p.background).astype(np.uint8)
+            frames.append(Image.fromarray(canvas, mode="L"))
+        return frames
+
+    def _render_dots(self, mask, p, D_fig, D_bg):
+        rng = self.rng
+        H, W = mask.shape
+        s = max(1, int(p.dot_size))
+        n_dots = max(1, int(p.density * W * H / (s * s)))
+        T = len(D_fig)
+
+        def layer_positions(D, coherence, lifetime):
             # Each dot has a random phase; at each epoch it respawns uniformly.
+            L = max(1, int(lifetime))
             n_epochs = T // L + 2
             phase = rng.integers(0, L, size=n_dots)
             starts = rng.random((n_epochs, n_dots, 2)) * np.array([W, H])
             coherent = rng.random(n_dots) < coherence
             rand_dir = rng.uniform(0, 2 * np.pi, size=n_dots)
-            speed = np.linalg.norm(velocity)
-            v = np.where(
-                coherent[:, None],
-                velocity[None, :],
-                np.stack([np.cos(rand_dir), np.sin(rand_dir)], 1) * speed,
-            )
             out = np.empty((T, n_dots, 2))
             idx = np.arange(n_dots)
             for t in range(T):
                 epoch = (t + phase) // L
                 age = (t + phase) % L
-                pos = starts[epoch, idx] + v * age[:, None]
-                pos += rng.normal(0, p.jitter, size=pos.shape) if p.jitter > 0 else 0
+                birth = np.maximum(t - age, 0)
+                disp = D[t] - D[birth]  # coherent displacement since birth
+                speed = np.linalg.norm(disp, axis=1, keepdims=True)
+                rnd = np.stack([np.cos(rand_dir), np.sin(rand_dir)], 1) * speed
+                pos = starts[epoch, idx] + np.where(coherent[:, None], disp, rnd)
+                if p.jitter > 0:
+                    pos += rng.normal(0, p.jitter, size=pos.shape)
                 pos[:, 0] %= W
                 pos[:, 1] %= H
                 out[t] = pos
             return out
 
-        fig_pos = layer_positions(v_fig, p.coherence)
-        bg_pos = layer_positions(v_bg, 1.0)
+        fig_pos = layer_positions(D_fig, p.coherence, p.lifetime)
+        bg_pos = layer_positions(D_bg, 1.0, p.bg_lifetime or p.lifetime)
 
         frames = []
         for t in range(T):
@@ -206,10 +255,7 @@ class MotionCaptcha:
                     for ox in range(s):
                         canvas[(yi + oy) % H, (xi + ox) % W] = p.foreground
             frames.append(Image.fromarray(canvas, mode="L"))
-        info = {"v_fig": v_fig.tolist(), "v_bg": v_bg.tolist()}
-        if meta:
-            info.update(meta)
-        return frames, info
+        return frames
 
     def generate_text(
         self, length: int = 4, charset: str = DEFAULT_CHARSET, text: Optional[str] = None

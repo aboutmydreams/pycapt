@@ -38,6 +38,21 @@ def clean_mask(mask: np.ndarray, r: int = 1) -> np.ndarray:
     return np.asarray(img) > 127
 
 
+def otsu_threshold(arr: np.ndarray, bins: int = 128) -> float:
+    """Otsu's threshold for a real-valued map (numpy only)."""
+    hist, edges = np.histogram(arr, bins=bins)
+    p = hist.astype(float) / max(1, hist.sum())
+    centers = (edges[:-1] + edges[1:]) / 2
+    w0 = np.cumsum(p)
+    w1 = 1 - w0
+    m0 = np.cumsum(p * centers)
+    mt = m0[-1]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        between = (mt * w0 - m0) ** 2 / (w0 * w1)
+    between[~np.isfinite(between)] = 0
+    return float(centers[int(np.argmax(between))])
+
+
 def _norm_crop(mask: np.ndarray, size: int = 24) -> Optional[np.ndarray]:
     ys, xs = np.nonzero(mask)
     if len(ys) < 4:
@@ -189,7 +204,8 @@ def motion_segmentation(
 
     ``mode="pair"`` compares against one estimated figure velocity (unbiased);
     ``mode="max"`` compares against the best of all other velocities (more
-    sensitive at lag 1, but biased upwards as the search range grows).
+    sensitive at lag 1, but biased upwards as the search range grows);
+    ``mode="single"`` assumes only one coherent motion is present.
     """
     T = ink.shape[0]
     blurred = np.stack(
@@ -223,6 +239,11 @@ def motion_segmentation(
     # second (figure) velocity: the one that beats the background motion over
     # the largest area. Comparing against one velocity, not the max over all of
     # them, avoids the max-of-noise bias that grows with the search range.
+    if mode == "single":
+        # only one coherent motion exists (e.g. figure over refreshed noise):
+        # figure = where the dominant-velocity energy exceeds the typical energy
+        baseline = np.median(np.stack([local[v] for v in far_vs]), axis=0)
+        return near - baseline, (v1, None), T
     v2 = max(far_vs, key=lambda v: float(np.maximum(local[v] - near, 0).mean()))
     if mode == "max":
         return np.max([local[v] for v in far_vs], axis=0) - near, (v1, v2), T
@@ -231,6 +252,24 @@ def motion_segmentation(
         axis=0,
     )
     return fig - near, (v1, v2), T
+
+
+def windowed_segmentation(ink: np.ndarray, window: int, **kw):
+    """Motion segmentation computed on short, half-overlapping temporal windows
+    and averaged (each window normalised). Handles motion whose direction
+    changes over time, which breaks a single global velocity estimate."""
+    T = ink.shape[0]
+    lag = kw.get("lag", 1)
+    span = window + lag
+    if span >= T:
+        return motion_segmentation(ink, **kw)[0]
+    step = max(1, window // 2)
+    acc = None
+    for start in range(0, T - span + 1, step):
+        d = motion_segmentation(ink[start : start + span], **kw)[0]
+        d = d / (d.std() + 1e-9)
+        acc = d if acc is None else acc + d
+    return acc
 
 
 class MotionCompensationAttacker(Attacker):
@@ -249,9 +288,16 @@ class MotionCompensationAttacker(Attacker):
         blurs=(1.0, 2.0),
         lags=(1,),
         modes=("max", "pair"),
+        windows=(None,),
+        thresholds=("zero",),
         recognizer_factory=TemplateRecognizer,
+        name: Optional[str] = None,
     ):
+        self.thresholds = tuple(thresholds)
         self.max_speed = max_speed
+        self.windows = tuple(windows)
+        if name:
+            self.name = name
         self.modes = tuple(modes)
         self.blurs = tuple(blurs)
         self.lags = tuple(lags)
@@ -265,10 +311,16 @@ class MotionCompensationAttacker(Attacker):
         rec = self.factory(challenge.meta.get("charset", ""))
         ink = _ink(challenge)
         cands = []
-        for blur, lag, mode in itertools.product(self.blurs, self.lags, self.modes):
-            diff, _, _ = motion_segmentation(ink, self.max_speed, blur=blur, lag=lag, mode=mode)
-            cands.append(_read(rec, clean_mask(diff > 0), challenge))
-            cands.append(_read(rec, clean_mask(diff < 0), challenge))
+        for blur, lag, mode, win in itertools.product(self.blurs, self.lags, self.modes, self.windows):
+            kw = dict(max_speed=self.max_speed, blur=blur, lag=lag, mode=mode)
+            if win:
+                diff = windowed_segmentation(ink, win, **kw)
+            else:
+                diff = motion_segmentation(ink, **kw)[0]
+            for th in self.thresholds:
+                t = 0.0 if th == "zero" else otsu_threshold(diff)
+                cands.append(_read(rec, clean_mask(diff > t), challenge))
+                cands.append(_read(rec, clean_mask(diff < t), challenge))
         return max(cands, key=lambda r: r[1])[0]
 
 
