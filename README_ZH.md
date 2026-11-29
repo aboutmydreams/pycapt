@@ -277,6 +277,43 @@ pycapt.generate_ios_icon_assets(
 
 第二个参数是你的图标输出目录，如果没有将会默认创建一个。
 
+## 运动验证码与评测框架（实验性）
+
+通用的视觉语言模型智能体已经能破解大多数图像验证码。`pycapt.motion` 生成**运动定义形状验证码**：每一帧单独看都是随机噪点，字符或形状只有在点的协同运动中才能被看到。`pycapt.eval` 则用一组攻击者**实测它到底有多难**，从截图式攻击到白盒自适应攻击。
+
+```py
+from pycapt.motion import MotionCaptcha, MotionParams, issue_token, verify_token
+
+gen = MotionCaptcha(MotionParams(jitter=0.3))
+ch = gen.generate_text(length=4)      # 或 gen.generate_shape(n_choices=4)
+ch.save("captcha.webp")               # 动态 WebP / GIF；不要把 ch.answer 发给前端
+token = issue_token(SECRET, ch.answer, ttl=120)   # 无状态、HMAC 签名
+verify_token(SECRET, token, user_input)           # -> True / False
+```
+
+```bash
+python -m pycapt.eval -n 30                       # 默认攻击者
+python -m pycapt.eval --sweep jitter=0.3,1.0,1.5  # 难度参数扫描
+python -m pycapt.eval --ddddocr                   # 加入 OCR（pip install pycapt[ocr]）
+python -m pycapt.eval --study study_dir -n 30     # 导出人类标定实验页面
+```
+
+内置攻击者：随机猜测、单帧（截图式智能体能看到的内容）、时间均值/标准差，以及**运动能量**攻击者，它是知道生成算法、字体和布局的白盒自适应攻击者。`VLMAttacker` 可以调用任意 OpenAI 兼容接口（OpenAI、vLLM、Ollama）。
+
+默认参数下的结果（n=30，95% Wilson 置信区间）：
+
+| 攻击者 | 文本（4 个字符） | 形状（4 选 1） |
+|---|---|---|
+| 随机猜测 | 3% | 23% |
+| 单帧 / 时间均值 / 时间标准差 | 0% | 33% |
+| 运动能量（自适应） | **93%** [79–98] | **97%** [83–99] |
+
+**注意：** 单帧不泄露任何信息，但不需要 AI 的经典运动能量滤波仍能破解默认参数。提高 `jitter` 能降低破解率（1.0 时为 45%，1.5 时对当前攻击者为 0%），但这些参数下的**人类通过率还没有测过**。上线前请先做人类实验，并且只把它当作多层防御中的一层（配合限流或工作量证明），不要单独使用。
+
+### 2026 性能更新
+
+`dele_noise`、`dele_line`、`rectify_img`、`more_noise` 等函数改为 numpy 向量化实现，**速度提升约 70–160 倍**，输出与旧实现逐字节一致（已对比验证）。同时修复了几个问题：`dele_noise` 在 Z>1 时现在会真正迭代（之前多余的迭代不起作用）；`rectify_mode` 不再无限递归；`cut_img_to_*` 现在会使用 `max_width` 参数（之前写死为 30）。
+
 ## Last
 
 理论上只要你使用 pycapt 处理图片，调用各方法，并使用 `easy_train_img` 方法 ,理论上可以解决 90%验证码处理和模拟生成问题，欢迎 star pr 和提 issue，如果你想更了解其中的原理，点击[这里](https://www.yuque.com/zhiwa/deepin/og0te8)，期望听见你的想法或 pr。

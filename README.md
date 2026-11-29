@@ -262,6 +262,43 @@ pycapt.generate_ios_icon_assets(
 
 The second parameter is your icon output directory, which will be created by default if it doesn't exist.
 
+## Motion CAPTCHAs and Evaluation Harness (experimental)
+
+Visual CAPTCHAs are now solved by general-purpose vision-language agents. `pycapt.motion` generates **motion-defined-form CAPTCHAs** where characters or shapes are invisible in every single frame and appear only through coherent dot motion. `pycapt.eval` then **measures how hard they really are** against a range of attackers, from screenshot-based to adaptive white-box ones.
+
+```py
+from pycapt.motion import MotionCaptcha, MotionParams, issue_token, verify_token
+
+gen = MotionCaptcha(MotionParams(jitter=0.3))
+ch = gen.generate_text(length=4)      # or gen.generate_shape(n_choices=4)
+ch.save("captcha.webp")               # animated WebP / GIF; never send ch.answer
+token = issue_token(SECRET, ch.answer, ttl=120)   # stateless, HMAC-signed
+verify_token(SECRET, token, user_input)           # -> True / False
+```
+
+```bash
+python -m pycapt.eval -n 30                       # default attackers
+python -m pycapt.eval --sweep jitter=0.3,1.0,1.5  # difficulty sweep
+python -m pycapt.eval --ddddocr                   # add OCR (pip install pycapt[ocr])
+python -m pycapt.eval --study study_dir -n 30     # export a human calibration page
+```
+
+Built-in attackers: random guess, single frame (what a screenshot agent sees), temporal mean/std, and **motion-energy**, an adaptive white-box attacker that knows the generator, font and layout. `VLMAttacker` queries any OpenAI-compatible endpoint (OpenAI, vLLM, Ollama).
+
+Results with default parameters (n=30, 95% Wilson CI):
+
+| attacker | text (4 chars) | shape (4 choices) |
+|---|---|---|
+| random guess | 3% | 23% |
+| single frame / temporal mean / temporal std | 0% | 33% |
+| motion-energy (adaptive) | **93%** [79–98] | **97%** [83–99] |
+
+**Be aware:** any single frame leaks nothing, but a classic motion-energy filter (no AI needed) still breaks the default setting. Raising `jitter` lowers it (1.0 → 45%, 1.5 → 0% with the current attacker), but human solve rates at those settings are **not measured yet**. Run the human study before deploying, and use this as one layer next to rate limiting or proof-of-work, never alone.
+
+### 2026 performance update
+
+`dele_noise`, `dele_line`, `rectify_img`, `more_noise` and friends are now vectorised with numpy: about **70–160× faster**, with byte-identical output (checked against the previous implementation). Bug fixes: `dele_noise(Z>1)` now really iterates (previously extra iterations were no-ops); `rectify_mode` no longer recurses forever; `cut_img_to_*` now respects `max_width` (it was hard-coded to 30).
+
 ## Conclusion
 
 Theoretically, as long as you use pycapt to process images, call various methods, and use the `easy_train_img` method, you can solve 90% of CAPTCHA processing and generation problems. Feel free to star, PR, and submit issues. If you want to learn more about the underlying principles, click [here](https://www.yuque.com/zhiwa/deepin/og0te8). I look forward to hearing your thoughts or PR.
