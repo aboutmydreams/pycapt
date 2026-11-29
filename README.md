@@ -290,10 +290,10 @@ Results with default parameters (n=30, 95% Wilson CI):
 | attacker | text (4 chars) | shape (4 choices) |
 |---|---|---|
 | random guess | 3% | 23% |
-| single frame / temporal mean / temporal std | 0% | 33% |
-| motion-energy (adaptive) | **93%** [79–98] | **97%** [83–99] |
+| single frame / temporal mean / temporal std | 0% | 23–27% |
+| motion-energy (adaptive) | **97%** [83–99] | **90%** [74–97] |
 
-**Be aware:** any single frame leaks nothing, but a classic motion-energy filter (no AI needed) still breaks the default setting. Raising `jitter` lowers it (1.0 → 45%, 1.5 → 0% with the current attacker), but human solve rates at those settings are **not measured yet**. Run the human study before deploying, and use this as one layer next to rate limiting or proof-of-work, never alone.
+**Be aware:** any single frame leaks nothing, but a classic motion-energy filter (no AI needed) still breaks the default setting. Raising `jitter` lowers it (1.0 → about 55%, 1.5 → 0% with the current attackers), but human solve rates at those settings are **not measured yet**. Run the human study before deploying, and use this as one layer next to rate limiting or proof-of-work, never alone.
 
 ### 2026 performance update
 

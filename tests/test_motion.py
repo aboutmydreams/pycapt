@@ -166,3 +166,88 @@ class TestAttackerExtensions(unittest.TestCase):
         ch = MotionCaptcha(p, seed=2).generate_text(4)
         ink = ch.frames_array() < 128
         self.assertLess(abs(ink[:, ch.mask].mean() - ink[:, ~ch.mask].mean()), 0.03)
+
+
+class TestReviewFixes(unittest.TestCase):
+    def test_public_info_hides_shape_length(self):
+        ch = MotionCaptcha(seed=2).generate_shape()
+        self.assertNotIn("length", ch.public_info())
+        self.assertEqual(MotionCaptcha(seed=2).generate_text(4).public_info()["length"], 4)
+
+    def test_token_expiry_boundary_replay_and_garbage(self):
+        key = b"k" * 32
+        tok = issue_token(key, "AB3D", ttl=60, now=1000)
+        self.assertTrue(verify_token(key, tok, "AB3D", now=1059))
+        self.assertFalse(verify_token(key, tok, "AB3D", now=1060))
+        used = set()
+        self.assertTrue(verify_token(key, tok, "AB3D", now=1010, used_nonces=used))
+        self.assertFalse(verify_token(key, tok, "AB3D", now=1011, used_nonces=used))
+        body = tok.split(".")[0]
+        for bad in (body + ".éé", "x", "a.b.c", ".", body + "."):
+            self.assertFalse(verify_token(key, bad, "AB3D", now=1010))
+
+    def test_char_accuracy_penalises_extra_chars(self):
+        from pycapt.eval import char_accuracy
+
+        self.assertEqual(char_accuracy("ABCD", "ABCD"), 1.0)
+        self.assertEqual(char_accuracy("ABCDXX", "ABCD"), 4 / 6)
+        self.assertEqual(char_accuracy("AB", "ABCD"), 0.5)
+
+    def test_evaluate_rejects_nonpositive_n(self):
+        with self.assertRaises(ValueError):
+            evaluate([RandomGuessAttacker(0)], n=0)
+
+    def test_cli_bool_parsing(self):
+        from pycapt.eval.__main__ import _convert
+
+        self.assertIs(_convert("shared_noise", "False"), False)
+        self.assertIs(_convert("shared_noise", "true"), True)
+        self.assertEqual(_convert("jitter", "1.5"), 1.5)
+        with self.assertRaises(ValueError):
+            _convert("shared_noise", "maybe")
+
+    def test_texture_validated_and_params_snapshotted(self):
+        with self.assertRaises(ValueError):
+            MotionParams(texture="noies")
+        p = MotionParams(n_frames=4)
+        ch = MotionCaptcha(p, seed=0).generate_text(3)
+        p.fps = 99
+        self.assertNotEqual(ch.params.fps, 99)
+
+    def test_save_is_atomic_and_leaves_no_temp(self):
+        ch = MotionCaptcha(MotionParams(n_frames=4), seed=1).generate_text(3)
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "c.gif")
+            ch.save(path)
+            ch.save(path)
+            self.assertEqual(os.listdir(d), ["c.gif"])
+
+    def test_export_study_refuses_existing_dir(self):
+        chs = [MotionCaptcha(MotionParams(n_frames=4), seed=3).generate_text(4)]
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "study")
+            export_study(out, chs)
+            with self.assertRaises(FileExistsError):
+                export_study(out, chs)
+            export_study(out, chs, overwrite=True)
+            self.assertEqual(sorted(os.listdir(d)), ["study", "study.key.json"])
+
+    def test_no_density_step_at_mask_boundary(self):
+        from PIL import ImageFilter
+
+        def band(mask, r, inside):
+            img = Image.fromarray(mask.astype(np.uint8) * 255)
+            if inside:
+                return mask & ~(np.asarray(img.filter(ImageFilter.MinFilter(2 * r + 1))) > 127)
+            return (np.asarray(img.filter(ImageFilter.MaxFilter(2 * r + 1))) > 127) & ~mask
+
+        g = MotionCaptcha(seed=0)
+        near, far = [], []
+        for _ in range(20):
+            ch = g.generate_text(4)
+            ink = ch.frames_array() < 128
+            m = ch.mask
+            edge = band(m, 1, True) | band(m, 1, False)
+            near.append(ink[:, edge].mean())
+            far.append(ink[:, ~(band(m, 4, True) | band(m, 4, False))].mean())
+        self.assertLess(abs(np.mean(near) - np.mean(far)), 0.001)

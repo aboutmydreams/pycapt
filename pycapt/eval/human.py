@@ -8,6 +8,8 @@ which :func:`score_study` compares with the key.
 import html
 import json
 import os
+import shutil
+import tempfile
 from dataclasses import asdict
 from typing import Dict, List, Sequence
 
@@ -72,22 +74,43 @@ def _item(cid: str, img: str, ch: MotionChallenge) -> str:
     return f'<div class="item" data-id="{cid}"><img src="{img}" alt="animated challenge {cid}">{control}</div>'
 
 
-def export_study(out_dir: str, challenges: Sequence[MotionChallenge], fmt: str = "webp") -> str:
-    """Write ``index.html`` + animations to ``out_dir`` and the key to ``key.json``
-    next to it (``<out_dir>.key.json``). Returns the key path."""
-    os.makedirs(out_dir, exist_ok=True)
-    items, key = [], {}
-    for i, ch in enumerate(challenges):
-        cid = f"c{i:03d}"
-        name = f"{cid}.{fmt}"
-        ch.save(os.path.join(out_dir, name))
-        items.append(_item(cid, name, ch))
-        key[cid] = {"answer": ch.answer, "kind": ch.kind, "params": asdict(ch.params)}
-    with open(os.path.join(out_dir, "index.html"), "w", encoding="utf-8") as fh:
-        fh.write(_PAGE.format(items="\n".join(items)))
-    key_path = os.path.abspath(out_dir.rstrip("/\\")) + ".key.json"
-    with open(key_path, "w", encoding="utf-8") as fh:
-        json.dump(key, fh, indent=2)
+def export_study(
+    out_dir: str, challenges: Sequence[MotionChallenge], fmt: str = "webp", overwrite: bool = False
+) -> str:
+    """Write ``index.html`` + animations to ``out_dir`` and the key to
+    ``<out_dir>.key.json`` next to it. Returns the key path.
+
+    The study is built in a temporary sibling directory and moved into place only
+    when complete, so a page can never be paired with a key from another run.
+    An existing ``out_dir`` is refused unless ``overwrite=True``.
+    """
+    out_dir = os.path.abspath(out_dir.rstrip("/\\"))
+    if os.path.exists(out_dir) and not overwrite:
+        raise FileExistsError(f"{out_dir} exists; pass overwrite=True to replace it")
+    parent = os.path.dirname(out_dir)
+    os.makedirs(parent, exist_ok=True)
+    tmp_dir = tempfile.mkdtemp(prefix=".study-", dir=parent)
+    try:
+        items, key = [], {}
+        for i, ch in enumerate(challenges):
+            cid = f"c{i:03d}"
+            name = f"{cid}.{fmt}"
+            ch.save(os.path.join(tmp_dir, name))
+            items.append(_item(cid, name, ch))
+            key[cid] = {"answer": ch.answer, "kind": ch.kind, "params": asdict(ch.params)}
+        with open(os.path.join(tmp_dir, "index.html"), "w", encoding="utf-8") as fh:
+            fh.write(_PAGE.format(items="\n".join(items)))
+        key_path = out_dir + ".key.json"
+        tmp_key = os.path.join(tmp_dir, ".key.json")
+        with open(tmp_key, "w", encoding="utf-8") as fh:
+            json.dump(key, fh, indent=2)
+        if os.path.exists(out_dir):
+            shutil.rmtree(out_dir)
+        os.replace(tmp_key, key_path)
+        os.replace(tmp_dir, out_dir)
+    finally:
+        if os.path.exists(tmp_dir):
+            shutil.rmtree(tmp_dir)
     return key_path
 
 

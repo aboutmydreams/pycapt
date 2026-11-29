@@ -4,7 +4,7 @@ The server keeps only a secret key: the answer is hashed into the token, so the
 client never sees it, and a token can be checked without a database.
 
 Note: a stateless token cannot by itself stop replay of a solved token within its
-lifetime. Store used ``nonce`` values until expiry if that matters.
+lifetime; pass ``used_nonces`` to :func:`verify_token` to reject replays.
 """
 
 import base64
@@ -39,7 +39,10 @@ def issue_token(secret: bytes, answer: str, ttl: int = 120, now=None) -> str:
     return f"{body}.{sig}"
 
 
-def verify_token(secret: bytes, token: str, response: str, now=None) -> bool:
+def verify_token(secret: bytes, token: str, response: str, now=None, used_nonces=None) -> bool:
+    """Check signature, expiry and answer. Pass a set-like ``used_nonces``
+    (shared by all verifiers, entries kept until expiry) to reject replays: a
+    nonce is recorded only when verification succeeds."""
     try:
         body, sig = token.split(".")
         expected = _b64(hmac.new(secret, body.encode(), hashlib.sha256).digest())
@@ -47,8 +50,15 @@ def verify_token(secret: bytes, token: str, response: str, now=None) -> bool:
             return False
         payload = json.loads(_unb64(body))
         now = int(time.time() if now is None else now)
-        if now > payload["e"]:
+        if now >= payload["e"]:  # a token is valid for exactly ``ttl`` seconds
             return False
-        return hmac.compare_digest(payload["a"], _answer_digest(secret, payload["n"], response))
-    except (ValueError, KeyError, json.JSONDecodeError):
+        if not hmac.compare_digest(payload["a"], _answer_digest(secret, payload["n"], response)):
+            return False
+        if used_nonces is not None:
+            if payload["n"] in used_nonces:
+                return False
+            used_nonces.add(payload["n"])
+        return True
+    except (ValueError, KeyError, TypeError, AttributeError, json.JSONDecodeError):
+        # malformed tokens (bad base64, non-ASCII signature, wrong JSON shape)
         return False

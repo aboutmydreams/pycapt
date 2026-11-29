@@ -100,7 +100,8 @@ class TemplateRecognizer:
     def read_text(self, fg: np.ndarray, length: int, params):
         out, scores = [], []
         for x0, y0, w, h in self.gen.slot_boxes(length, params):
-            region = fg[:, x0 : x0 + w]
+            pad = h // 8  # glyphs are jittered vertically by up to h/14
+            region = fg[max(0, y0 - pad) : y0 + h + pad, x0 : x0 + w]
             v = _norm_crop(region)
             if v is None:
                 out.append("?")

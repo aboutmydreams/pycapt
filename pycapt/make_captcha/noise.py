@@ -37,7 +37,8 @@ def more_noise(mode, N, Z, to_img=None, rng=None):
         edge = np.zeros(center.shape, dtype=bool)
         for dy, dx in _NEIGHBOURS:
             edge |= snapshot[1 + dy : h - 1 + dy, 1 + dx : w - 1 + dx] != center
-        hit = (rng.random((Z,) + center.shape) < N).any(axis=0)
+        # P(hit in at least one of Z rounds) = 1 - (1 - N)^Z, drawn once per pixel
+        hit = rng.random(center.shape) < 1.0 - (1.0 - N) ** Z
         mode[1:-1, 1:-1][edge & hit] = 0
     if to_img:
         return mode_to_draw(mode)

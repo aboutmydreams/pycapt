@@ -15,10 +15,11 @@ from ..motion import MotionCaptcha, MotionParams, normalize_answer
 
 
 def char_accuracy(pred: str, truth: str) -> float:
+    """Position-wise accuracy; extra or missing characters count as errors."""
     p, t = normalize_answer(pred), normalize_answer(truth)
     if not t:
         return 0.0
-    return sum(a == b for a, b in zip(p, t)) / len(t)
+    return sum(a == b for a, b in zip(p, t)) / max(len(p), len(t))
 
 
 def wilson_interval(k: int, n: int, z: float = 1.96):
@@ -41,6 +42,8 @@ def evaluate(
     seed: int = 0,
 ) -> List[Dict]:
     """Generate ``n`` challenges and run every attacker on each of them."""
+    if n <= 0:
+        raise ValueError(f"n must be positive, got {n}")
     gen = MotionCaptcha(params=params, seed=seed)
     challenges = [
         gen.generate_text(length) if kind == "text" else gen.generate_shape() for _ in range(n)

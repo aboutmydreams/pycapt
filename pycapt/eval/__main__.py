@@ -16,12 +16,24 @@ from ..motion import MotionCaptcha, MotionParams
 from .harness import default_attackers, evaluate, sweep, to_markdown
 
 
+def _convert(key, value):
+    """Convert a CLI string to the type of the MotionParams field ``key``."""
+    default = getattr(MotionParams(), key)
+    if isinstance(default, bool):
+        v = value.strip().lower()
+        if v in ("1", "true", "yes", "on"):
+            return True
+        if v in ("0", "false", "no", "off"):
+            return False
+        raise ValueError(f"{key} expects a boolean, got {value!r}")
+    return type(default)(value)
+
+
 def _parse_sweep(items):
     grid = {}
     for item in items or []:
         k, vals = item.split("=", 1)
-        default = getattr(MotionParams(), k)
-        grid[k] = [type(default)(v) for v in vals.split(",")]
+        grid[k] = [_convert(k, v) for v in vals.split(",")]
     return grid
 
 
@@ -41,7 +53,7 @@ def main(argv=None):
     overrides = {}
     for item in args.set:
         k, v = item.split("=", 1)
-        overrides[k] = type(getattr(MotionParams(), k))(v)
+        overrides[k] = _convert(k, v)
     params = MotionParams().replace(**overrides)
 
     if args.demo or args.study:

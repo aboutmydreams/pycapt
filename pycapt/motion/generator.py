@@ -24,6 +24,7 @@ measure it with ``pycapt.eval`` before deploying.
 
 import io
 import json
+import os
 import secrets
 from dataclasses import asdict, dataclass, field
 from typing import List, Optional, Sequence
@@ -32,6 +33,9 @@ import numpy as np
 from PIL import Image
 
 from .glyphs import DEFAULT_CHARSET, SHAPES, glyph_mask, shape_mask
+
+
+TEXTURES = ("dots", "noise")
 
 
 @dataclass
@@ -63,6 +67,10 @@ class MotionParams:
     direction_drift: float = 0.0  # deg/frame; rotates both motion directions over time
     figure_angle: float = -1.0  # fixed figure direction in degrees; <0 = random
 
+    def __post_init__(self):
+        if self.texture not in TEXTURES:
+            raise ValueError(f"texture must be one of {TEXTURES}, got {self.texture!r}")
+
     def replace(self, **kw):
         d = asdict(self)
         d.update(kw)
@@ -92,8 +100,15 @@ class MotionChallenge:
         """Save as an animated image (format inferred from extension: webp/gif/png)."""
         fmt = (format or path.rsplit(".", 1)[-1]).upper()
         fmt = "PNG" if fmt == "APNG" else fmt
-        with open(path, "wb") as fh:
-            fh.write(self.to_bytes(fmt))
+        data = self.to_bytes(fmt)  # serialise before touching the destination
+        tmp = f"{path}.tmp-{os.getpid()}-{secrets.token_hex(4)}"
+        try:
+            with open(tmp, "wb") as fh:
+                fh.write(data)
+            os.replace(tmp, path)  # atomic on the same filesystem
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
 
     def to_bytes(self, format: str = "WEBP") -> bytes:
         fmt = format.upper()
@@ -108,7 +123,10 @@ class MotionChallenge:
 
     def public_info(self) -> dict:
         """What is safe to send to the client alongside the animation."""
-        return {"kind": self.kind, "choices": self.choices, "length": len(self.answer)}
+        info = {"kind": self.kind, "choices": self.choices}
+        if self.kind == "text":  # a shape name's length would identify the shape
+            info["length"] = len(self.answer)
+        return info
 
 
 def normalize_answer(s: str) -> str:
@@ -212,10 +230,14 @@ class MotionCaptcha:
         rng = self.rng
         H, W = mask.shape
         s = max(1, int(p.dot_size))
-        n_dots = max(1, int(p.density * W * H / (s * s)))
+        mean_dots = max(1.0, p.density * W * H / (s * s))
         T = len(D_fig)
 
         def layer_positions(D, coherence, lifetime):
+            # Poisson dot count per layer: after masking, the figure and background
+            # counts are independent Poissons whose sum does not depend on the
+            # mask area (a fixed count would make its variance area-dependent).
+            n_dots = max(1, int(rng.poisson(mean_dots)))
             # Each dot has a random phase; at each epoch it respawns uniformly.
             L = max(1, int(lifetime))
             n_epochs = T // L + 2
@@ -249,11 +271,14 @@ class MotionCaptcha:
             for pos, inside in ((fig_pos[t], True), (bg_pos[t], False)):
                 xi = pos[:, 0].astype(int)
                 yi = pos[:, 1].astype(int)
-                keep = mask[yi, xi] == inside
-                xi, yi = xi[keep], yi[keep]
+                # paint every pixel of every dot, clipped per pixel to the
+                # layer's own region: each layer is a uniform field masked pixel
+                # by pixel, so dots never spill across the figure boundary
                 for oy in range(s):
                     for ox in range(s):
-                        canvas[(yi + oy) % H, (xi + ox) % W] = p.foreground
+                        py, px = (yi + oy) % H, (xi + ox) % W
+                        keep = mask[py, px] == inside
+                        canvas[py[keep], px[keep]] = p.foreground
             frames.append(Image.fromarray(canvas, mode="L"))
         return frames
 
@@ -266,7 +291,8 @@ class MotionCaptcha:
         mask = self.text_mask(text, p)
         frames, meta = self.render(mask, p)
         meta["charset"] = charset
-        return MotionChallenge(frames, text, "text", p, mask=mask, meta=meta)
+        # snapshot the parameters so later mutation by the caller cannot change them
+        return MotionChallenge(frames, text, "text", p.replace(), mask=mask, meta=meta)
 
     def generate_shape(
         self, n_choices: int = 4, shapes: Sequence[str] = SHAPES, answer: Optional[str] = None
@@ -287,7 +313,7 @@ class MotionCaptcha:
         mask[y0 : y0 + box, x0 : x0 + box] = m
         frames, meta = self.render(mask, p)
         return MotionChallenge(
-            frames, answer, "shape", p, choices=[str(c) for c in choices], mask=mask, meta=meta
+            frames, answer, "shape", p.replace(), choices=[str(c) for c in choices], mask=mask, meta=meta
         )
 
 
