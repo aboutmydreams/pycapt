@@ -48,20 +48,22 @@ def cut_mode(mode, max_width, need_num=4):
     ### 获取边缘列（字母边缘 白色）位置的列表
 
     # 转置矩阵
-    mode = mode.T
+    mode = np.array(mode).T
     # 第一行和最后一行变1 白
     mode[[0, -1]] = 1
+    # 预先计算每一列（转置后为行）的状态：全白 / 黑白混合
+    all_white = (mode == 1).all(axis=1)
+    mixed = (mode == 1).any(axis=1) & ~all_white
     mode = mode.tolist()
     # 边缘行列表 由数学知识可知道 边缘一定是成双的
     bian_yuan = []
-    all_num_list = list(range(len(mode) - 1))
-    for k, line in enumerate(mode[:-1]):
-        is_one_num = list(set(line))
-        if is_one_num == [1]:
-            all_num_list.remove(k)
-            if (k - 1) in all_num_list:
+    blank = set()
+    for k in range(len(mode) - 1):
+        if all_white[k]:
+            blank.add(k)
+            if k >= 1 and (k - 1) not in blank:
                 bian_yuan.append(k)
-        if (is_one_num == [0, 1]) and ((k - 1) not in all_num_list):
+        if mixed[k] and (k == 0 or (k - 1) in blank):
             bian_yuan.append(k - 1)
     # print('边缘：',bian_yuan)
     ### 边缘列表俩俩组合成新的列表
@@ -142,7 +144,7 @@ def cut_img(img, max_width):
     # img2 = mode_to_img(my_mode,255)
     # img2.show()
 
-    li = cut_mode(my_mode, max_width=30)
+    li = cut_mode(my_mode, max_width=max_width)
     for k, i in enumerate(li):
         its_height = np.shape(i)[0]
         its_width = np.shape(i)[1]

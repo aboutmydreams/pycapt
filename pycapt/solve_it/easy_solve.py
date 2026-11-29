@@ -4,6 +4,7 @@ from pycapt.solve_it.de_line import (
     clear_my_line,
     clear_my_train_img,
     rectify_img as rectify_img,
+    rectify_mode as _rectify_mode,
 )
 from pycapt.solve_it.de_point import clear_noise
 
@@ -50,7 +51,7 @@ def clear_lib_line(image):
 
 
 def rectify_mode(mode, pans):
-    return rectify_mode(mode, pans)
+    return _rectify_mode(mode, pans)
 
 
 def cut_img_to_mode_list(image, max_width):

@@ -1,8 +1,6 @@
 from PIL import Image
 import numpy as np
 
-# 保证所有数据能够显示，而不是用省略号表示
-np.set_printoptions(threshold=np.inf)
 
 
 # 将图片转化为数组 这里会预先灰度化
@@ -22,49 +20,49 @@ def pan(line, D):
     return line
 
 
+def _pan_rows(mode, pans):
+    """按行循环平移（向量化），语义与逐行调用 pan(line, D) 一致。"""
+    h, w = mode.shape
+    shifts = np.asarray(list(pans[:h]), dtype=np.int64)
+    # 列表切片语义：|D| > w 时 line[D:] + line[:D] 等于原行
+    shifts = np.where(np.abs(shifts) > w, 0, shifts)
+    idx = (np.arange(w)[None, :] + shifts[:, None]) % w
+    return mode[np.arange(h)[:, None], idx]
+
+
+def _fill_vertical_gaps(mode, N):
+    """把每一列中长度恰好为 N、上下都被白点(1)包围的黑色(0)竖线段填成白色。"""
+    mode = np.array(mode, copy=True)
+    h = mode.shape[0]
+    if N <= 0 or h - N - 1 < 1:
+        return mode
+    # 起点 i 取值 1 .. h-N-1
+    stop = h - N
+    cond = (mode[0 : stop - 1] == 1) & (mode[N + 1 : h] == 1)
+    for k in range(N):
+        cond &= mode[1 + k : stop + k] == 0
+    for k in range(N):
+        mode[1 + k : stop + k][cond] = 1
+    return mode
+
+
 # N 干扰线纵向像素点个数
 def clear_line(image, N, pans=None):
     mode = get_modes(image)
-    new_mode = []
-    for line in mode.T:
-        new_column = is_three0(line, N)
-        new_mode.append(new_column)
-
-    new_mode = eval(str(new_mode).replace("1", "255").replace("0", "0"))
-
-    array_mode = np.array(new_mode).T.astype("uint8")
+    mode = _fill_vertical_gaps(mode, N)
+    array_mode = np.where(mode == 1, 255, 0).astype("uint8")
     if pans:
-        new_mode = []
-        for k, line in enumerate(array_mode.tolist()):
-            line = pan(line, pans[k])
-            new_mode.append(line)
-        array_mode = np.array(new_mode).astype("uint8")
+        array_mode = _pan_rows(array_mode, pans)
     image = Image.fromarray(array_mode).convert("RGB")
     return image
 
 
-# 判断列表中连续的三个位置是否是0,且相邻位置是1，替换掉这3个0
+# 判断列表中连续的 N 个位置是否是0,且相邻位置是1，替换掉这 N 个 0（保留旧接口）
 def is_three0(column, N):
     if N == 0:
         return column
-    else:
-        column_str = "".join(map(str, column))
-        zero_site_list = [i for i, v in enumerate(column) if v == 0]
-
-        for i in zero_site_list[-N:]:
-            if i > len(column) - N - 1:
-                zero_site_list.remove(i)
-
-        for i in zero_site_list:
-            if (
-                i > 0
-                and column_str[i : i + N] == "0" * N
-                and column_str[i + N] == "1"
-                and column_str[i - 1] == "1"
-            ):
-                column_str = column_str[:i] + "1" * N + column_str[i + N :]
-        column = list(map(int, column_str))
-        return column
+    col = np.asarray(column).reshape(-1, 1)
+    return _fill_vertical_gaps(col, N).ravel().tolist()
 
 
 # 处理真实图片
@@ -133,12 +131,7 @@ def clear_my_train_img(img):
 # 斜体图片纠正
 def rectify_img(image, pans):
     mode = get_modes(image)
-    new_mode = []
-    for k, line in enumerate(mode.tolist()):
-        line = pan(line, pans[k])
-        new_mode.append(line)
-    new_mode = np.array(new_mode)
-    new_mode = np.where(new_mode < 1, 0, 255)
+    new_mode = np.where(_pan_rows(mode, pans) < 1, 0, 255)
     array_mode = np.array(new_mode).astype("uint8")
     image = Image.fromarray(array_mode).convert("RGB")
     return image
@@ -165,9 +158,4 @@ img.show()
 
 # 斜体矩阵纠正
 def rectify_mode(mode, pans):
-    new_mode = []
-    for k, line in enumerate(mode.tolist()):
-        line = pan(line, pans[k])
-        new_mode.append(line)
-    array_mode = np.array(new_mode).astype("uint8")
-    return array_mode
+    return _pan_rows(np.asarray(mode), pans).astype("uint8")

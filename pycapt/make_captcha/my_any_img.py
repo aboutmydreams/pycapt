@@ -45,12 +45,6 @@ def mk_captcha(
     # 创建Draw对象:
     draw = ImageDraw.Draw(image)
 
-    # 填充每个像素:
-    for x in range(width):
-        for y in range(height):
-            # draw.point((x, y), fill=rndColor())
-            draw.point((x, y), fill=(255, 255, 255))
-
     # 输出文字:
     char_list = my_random_str(my_str_list, num_of_str)
 

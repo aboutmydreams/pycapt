@@ -1,6 +1,5 @@
 # 去除噪点
-from PIL import Image, ImageDraw
-from collections import Counter
+from PIL import Image
 import numpy as np
 
 
@@ -8,23 +7,17 @@ import numpy as np
 # G: Integer 图像二值化阀值
 # N: Integer 降噪率 0 < N < 8
 # Z: Integer 降噪次数
-# 输出
-#  0：降噪成功
-#  1：降噪失败
+
+# 8 邻域偏移量 (dy, dx)
+_NEIGHBOURS = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)]
 
 
 def two_value(image, G):
-    # 二值数组
-    image = image.convert("L")
-    img_dic = {}
-    for y in range(0, image.size[1]):
-        for x in range(0, image.size[0]):
-            g = image.getpixel((x, y))
-            if g > G:
-                img_dic[(x, y)] = 1
-            else:
-                img_dic[(x, y)] = 0
-    return img_dic
+    """二值字典 {(x, y): 0/1}，保留旧接口；内部已不再使用。"""
+    arr = np.asarray(image.convert("L"))
+    binary = (arr > G).astype(int)
+    h, w = binary.shape
+    return {(x, y): int(binary[y, x]) for y in range(h) for x in range(w)}
 
 
 def get_modes(img, Threshold=100):
@@ -42,59 +35,43 @@ def mode_to_img(mode, background=None):
     return image
 
 
+def count_same_neighbours(mode):
+    """对内部像素统计 8 邻域中与自身取值相同的个数，返回 (h-2, w-2) 数组。"""
+    center = mode[1:-1, 1:-1]
+    h, w = mode.shape
+    same = np.zeros(center.shape, dtype=np.int8)
+    for dy, dx in _NEIGHBOURS:
+        same += mode[1 + dy : h - 1 + dy, 1 + dx : w - 1 + dx] == center
+    return same
+
+
 def clear_noise(image, N, Z):
-    # 0和1互相转换
-    def one_zero(num):
-        if num == 1:
-            return 0
-        else:
-            return 1
+    """八邻域降噪（numpy 向量化实现）。
 
-    # 二值数组
-    image = image.convert("L")
-    img_dic = two_value(image, 100)
-    mode = get_modes(image)
-    for i in range(0, Z):
-        img_dic[(0, 0)] = 1
-        img_dic[(image.size[0] - 1, image.size[1] - 1)] = 1
-
-        for x in range(1, image.size[0] - 1):
-            for y in range(1, image.size[1] - 1):
-                L = img_dic[(x, y)]  # 0或1
-                # 统计临近8个点是0还是1
-                near8 = [
-                    img_dic[(x - 1, y - 1)],
-                    img_dic[(x - 1, y)],
-                    img_dic[(x - 1, y + 1)],
-                    img_dic[(x, y - 1)],
-                    img_dic[(x, y + 1)],
-                    img_dic[(x + 1, y - 1)],
-                    img_dic[(x + 1, y)],
-                    img_dic[(x + 1, y + 1)],
-                ]
-                # data 计算0黑点数与 1白点数
-                data = Counter(near8)
-                if data[L] < N:
-                    # img_dic[(x, y)] = one_zero(L)
-                    mode[y, x] = one_zero(L)
+    每次迭代：内部像素若 8 邻域中与自身相同的点少于 N 个，则翻转。
+    与旧实现不同，迭代 Z 次时每一轮都基于上一轮的结果，因此 Z 越大图像越平滑
+    （旧实现每轮都读取同一份原始数据，Z > 1 实际上没有效果）。
+    """
+    gray = np.asarray(image.convert("L"))
+    mode = (gray >= 100).astype(np.int8)
+    if mode.shape[0] < 3 or mode.shape[1] < 3:
+        return mode_to_img(mode, 255)
+    for i in range(Z):
+        # 第一轮的邻域判断与旧实现一致使用 >100（输出使用 >=100）
+        snapshot = (gray > 100).astype(np.int8) if i == 0 else mode.copy()
+        # 与旧实现保持一致：左上角与右下角视为白点
+        snapshot[0, 0] = 1
+        snapshot[-1, -1] = 1
+        noisy = count_same_neighbours(snapshot) < N
+        inner = mode[1:-1, 1:-1]
+        inner[noisy] = 1 - snapshot[1:-1, 1:-1][noisy]
     return mode_to_img(mode, 255)
 
 
 def save_img(filename, size, img_dic):
-    image = Image.new("1", size)
-    draw = ImageDraw.Draw(image)
-
-    for x in range(0, size[0]):
-        for y in range(0, size[1]):
-            draw.point((x, y), img_dic[(x, y)])
-
-    image.save(filename)
-
-
-# for i in range(1,2):
-#     path =  str(i) + ".png"
-#     image = Image.open(path).convert("L")
-#     img_dic = clear_noise(image, 2, 1)
-#     print(img_dic)
-#     path1 = str(i) + ".jpeg"
-#     save_img(path1, image.size, img_dic)
+    w, h = size
+    arr = np.zeros((h, w), dtype=np.uint8)
+    for (x, y), v in img_dic.items():
+        if v:
+            arr[y, x] = 255
+    Image.fromarray(arr).convert("1", dither=Image.Dither.NONE).save(filename)
