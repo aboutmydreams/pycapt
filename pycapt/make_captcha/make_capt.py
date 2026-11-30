@@ -37,12 +37,6 @@ def get_captcha(width, height, num_of_str, gray_value=255):
     # 创建Draw对象:
     draw = ImageDraw.Draw(image)
 
-    # 填充每个像素:
-    for x in range(width):
-        for y in range(height):
-            # draw.point((x, y), fill=rndColor())
-            draw.point((x, y), fill=(255, 255, 255))
-
     # 输出文字:
     char_list = [rndChar() for i in range(num_of_str)]
 
